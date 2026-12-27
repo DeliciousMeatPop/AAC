@@ -48,9 +48,56 @@ echo   Installed: %CURRENT_VERSION%    Latest: %latestVersion%
 echo   Download: https://github.com/%UPDATE_REPO%/releases/latest
 echo ============================================
 echo.
-REM Gate on a keypress so the notice is not buried under the processing output below
-echo Press any key to continue...
-pause >nul
+
+REM ============================================
+REM   Ask whether to update automatically
+REM ============================================
+
+set "AAC_UPDATER=%~dp0AAC-Update.bat"
+
+if not exist "%AAC_UPDATER%" (
+    echo WARNING: AAC-Update.bat was not found!
+    echo.
+    echo Please download the latest version manually:
+    echo https://github.com/%UPDATE_REPO%/releases/latest
+    echo.
+    pause
+    goto skip_update_check
+)
+
+echo Would you like to download and install the update now?
+echo.
+echo   [Y] Yes, close Autocracker and update now
+echo   [N] No, continue using the current version
+echo.
+
+choice /C YN /N /M "Enter your choice [Y/N]: "
+
+if errorlevel 2 goto postpone_update
+if not errorlevel 1 goto postpone_update
+
+echo.
+echo Closing ARMGDDN Autocracker...
+echo The automatic updater will launch shortly.
+echo.
+
+ver >nul
+call "%AAC_UPDATER%"
+exit /b 0
+
+:postpone_update
+echo.
+echo ============================================
+echo   UPDATE POSTPONED
+echo ============================================
+echo.
+echo You can update whenever you're ready by
+echo double-clicking AAC-Update.bat in your
+echo ARMGDDN Autocracker folder.
+echo.
+echo Continuing with %CURRENT_VERSION%...
+echo.
+timeout /t 4 /nobreak >nul
 
 :skip_update_check
 
