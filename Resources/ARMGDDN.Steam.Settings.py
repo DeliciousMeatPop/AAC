@@ -269,6 +269,7 @@ print(f"Using {len(TOP_OWNER_IDS)} top-owner Steam IDs.")
 
 from stats_schema_achievement_gen import achievements_gen
 from steam.client import SteamClient
+from steam.core.cm import CMClient
 from steam.enums.common import EResult
 from steam.enums.emsg import EMsg
 from steam.core.msg import MsgProto
@@ -281,7 +282,9 @@ appids = []
 for id in sys.argv[1:]:
     appids += [int(id)]
 
-client = SteamClient()
+# Steam's CM connection is required for anonymous product info and the
+# fallback stats schema lookup; the Web API key only covers achievement data.
+client = SteamClient(protocol=CMClient.PROTOCOL_WEBSOCKET)
 
 # Anonymous login -- no account or password needed. Each game's stats schema
 # is fetched from the top-owner accounts (TOP_OWNER_IDS) via ClientGetUserStats,
