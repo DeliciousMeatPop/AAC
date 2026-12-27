@@ -284,7 +284,22 @@ for id in sys.argv[1:]:
 
 # Steam's CM connection is required for anonymous product info and the
 # fallback stats schema lookup; the Web API key only covers achievement data.
-client = SteamClient(protocol=CMClient.PROTOCOL_WEBSOCKET)
+def create_steam_client():
+    """Use WebSocket CM when the installed steam package provides it."""
+    protocol = getattr(CMClient, 'PROTOCOL_WEBSOCKET', None)
+    if protocol is not None:
+        return SteamClient(protocol=protocol)
+    try:
+        from steam.core.connection import WebsocketConnection
+    except ImportError:
+        print("Bundled Steam library has no WebSocket transport; trying TCP for 20 seconds.")
+        return SteamClient()
+    client = SteamClient()
+    client.connection = WebsocketConnection()
+    return client
+
+
+client = create_steam_client()
 
 # Anonymous login -- no account or password needed. Each game's stats schema
 # is fetched from the top-owner accounts (TOP_OWNER_IDS) via ClientGetUserStats,
@@ -293,12 +308,25 @@ client = SteamClient(protocol=CMClient.PROTOCOL_WEBSOCKET)
 # password login with InvalidPassword even when the password is correct, and
 # then loops asking for the password.)
 print("Connecting to Steam (anonymous)...")
-result = client.anonymous_login()
-if result != EResult.OK:
-    print(f"Steam connection failed: {result}")
-    print("Check your internet connection and try again.")
-    sys.exit(1)
-print("Connected.")
+try:
+    # Older bundled steam packages only support TCP. Keep that path for users
+    # without a Web API key, but do not let a stalled CM block settings output.
+    import gevent
+    result = gevent.with_timeout(20, client.anonymous_login, timeout_value=None)
+except Exception as e:
+    print(f"Steam CM connection failed: {e}")
+    result = None
+if result == EResult.OK:
+    print("Connected.")
+else:
+    if result is not None:
+        print(f"Steam CM login failed: {result}")
+    try:
+        client.disconnect()
+    except Exception:
+        pass
+    client = None
+    print("Continuing with Steam HTTPS APIs.")
 
 
 def get_stats_schema(client, game_id, owner_id):
@@ -415,6 +443,20 @@ def load_webapi_key():
     except OSError:
         pass
     return ""
+
+
+def get_store_app_details(appid):
+    """Public HTTPS metadata for builds without a WebSocket CM transport."""
+    url = "https://store.steampowered.com/api/appdetails?appids={}&l=english".format(appid)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+        entry = result.get(str(appid), {})
+        return entry.get("data") if entry.get("success") else None
+    except (OSError, ValueError) as e:
+        print(f"Steam Store metadata request failed for {appid}: {e}")
+        return None
 
 
 def game_has_achievements(game_id):
@@ -601,6 +643,10 @@ def generate_achievement_stats(client, game_id, output_directory):
         if generate_from_webapi(game_id, api_key, output_directory) is not None:
             return True
         print("Web API request failed; falling back to the top-owner scan...")
+
+    if client is None:
+        print("Achievement fallback requires a WebSocket-capable Steam library.")
+        return False
 
     images_dir = os.path.join(output_directory, "images")
     images_to_download = []
@@ -1152,8 +1198,18 @@ for appid in appids:
 
     print(f"Outputting config to {os.path.abspath(out_dir)}")
 
-    raw = client.get_product_info(apps=[appid])
-    game_info = raw["apps"][appid]
+    if client is None:
+        store_info = get_store_app_details(appid)
+        if store_info is None:
+            print(f"Could not get public Steam Store metadata for AppID {appid}.")
+            continue
+        game_info = {
+            "common": {"name": store_info.get("name", "")},
+            "extended": {"listofdlc": ",".join(map(str, store_info.get("dlc", [])))},
+        }
+    else:
+        raw = client.get_product_info(apps=[appid])
+        game_info = raw["apps"][appid]
 
     if "common" in game_info:
         game_name = game_info["common"].get("name")
@@ -1173,12 +1229,17 @@ for appid in appids:
     
     if len(dlc_list) > 0:
         print(f"Fetching info for {len(dlc_list)} DLCs...")
-        dlc_raw = client.get_product_info(apps=dlc_list)["apps"]
-        for dlc in dlc_raw:
-            try:
-                dlc_config_list.append((dlc, dlc_raw[dlc]["common"]["name"]))
-            except:
-                dlc_config_list.append((dlc, None))
+        if client is None:
+            for dlc in dlc_list:
+                details = get_store_app_details(dlc)
+                dlc_config_list.append((dlc, details.get("name") if details else None))
+        else:
+            dlc_raw = client.get_product_info(apps=dlc_list)["apps"]
+            for dlc in dlc_raw:
+                try:
+                    dlc_config_list.append((dlc, dlc_raw[dlc]["common"]["name"]))
+                except:
+                    dlc_config_list.append((dlc, None))
 
     generate_configs_app_ini(out_dir, dlc_config_list)
     generate_configs_user_ini(out_dir, user_options)
